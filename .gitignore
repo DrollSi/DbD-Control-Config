@@ -1,6 +1,16 @@
+# Python build artifacts
+__pycache__/
+*.py[cod]
+*.pyd
+*.spec
 build/
 dist/
-__pycache__/
-*.spec
+
+# Local user settings and secrets
 config.cfg
-tutorial.mp4
+
+# Temporary files created by the app and diagnostic checks
+.dbd-input-*.tmp
+.dbd-debug-test-*.tmp
+
+# tutorial.mp4 intentionally remains tracked in the repository.

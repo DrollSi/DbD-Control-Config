@@ -3,16 +3,26 @@ import os
 import stat
 import time
 import configparser
+import math
+import tempfile
+import platform
+import importlib.util
+
+import PySide6
 
 from PySide6.QtWidgets import (
     QApplication, QDialog, QVBoxLayout, QLabel,
     QPushButton, QHBoxLayout, QScrollArea, QWidget,
-    QMainWindow, QTabWidget, QTableWidget, QTableWidgetItem,
-    QHeaderView, QFileDialog, QLineEdit, QGroupBox,
-    QMessageBox, QSlider, QComboBox, QPlainTextEdit
+    QMainWindow, QStackedWidget, QTableWidget,
+    QHeaderView, QFileDialog, QLineEdit, QFrame, QButtonGroup,
+    QMessageBox, QSlider, QComboBox, QPlainTextEdit,
+    QCheckBox,
 )
-from PySide6.QtCore import Qt, Signal, QUrl
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import QEvent, QTimer, Qt, Signal, QUrl
+from PySide6.QtGui import QIcon, QKeySequence, QPalette, QColor, QShortcut, QPainter, QPainterPath, QPixmap, QDesktopServices
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+
+from fog_theme import STYLE, FogArtwork, icon, update_style
 
 try:
     from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
@@ -58,6 +68,7 @@ CONFIG_FILE = os.path.join(app_dir(), "config.cfg")
 
 # Название программы (используется во всех окнах и заголовках)
 APP_NAME = "DbD Control Config"
+APP_VERSION = "1.5.0"
 
 # Раздел конфига с общими настройками программы (согласие, путь к игре)
 GENERAL_SECTION = "General"
@@ -205,7 +216,7 @@ ACTION_BINDS = {
 # тип = "action" -> ActionMappings, Scale нет, слайдера тоже нет
 LOCKED_BINDS = [
     ("axis",   "Turn",                  1.0,  "MouseX",           "Навести / Смотреть"),
-    ("axis",   "LookUp",               -1.0,  "MouseY",           "Навести / Смотреть"),
+    ("axis",   "LookUp",                1.0,  "MouseY",           "Навести / Смотреть"),
     ("action", "SecondaryAction_Slasher", None, "RightMouseButton", "Неизвестно"),
     ("action", "Cheat",                 None, "Q",                "Неизвестно"),
     ("action", "DirectionalInputLeft",  None, "A",                "Неизвестно"),
@@ -215,6 +226,51 @@ LOCKED_BINDS = [
     ("action", "Mash_Camper",           None, "SpaceBar",         "Неизвестно"),
     ("action", "PushToTalk",            None, "Q",                "Неизвестно"),
 ]
+
+# Игровые стандартные назначения, восстанавливаемые по запросу пользователя.
+STANDARD_BINDINGS = {
+    "Убийца": [
+        ("Вперёд", "W", 1.0), ("Влево", "A", 1.0),
+        ("Назад", "S", 1.0), ("Вправо", "D", 1.0),
+        ("Атаковать", "ЛКМ", None), ("Использовать силу", "ПКМ", None),
+        ("Вторичная сила", "Ctrl", None),
+        ("Активировать способность 1", "E", None),
+        ("Активировать способность 2", "F", None),
+        ("Активировать способность события", "Q", None),
+        ("Бросить выжившего", "R", None),
+        ("Взаимодействие / Поднять выжившего", "Space", None),
+        ("Повернуть направо", "Right", 1.0),
+        ("Повернуть налево", "Left", 1.0),
+        ("Посмотреть вверх", "Up", 1.0), ("Посмотреть вниз", "Down", 1.0),
+    ],
+    "Выживший": [
+        ("Вперёд", "W", 1.0), ("Влево", "A", 1.0),
+        ("Назад", "S", 1.0), ("Вправо", "D", 1.0),
+        ("Бежать", "Shift", None), ("Пригнуться", "Ctrl", None),
+        ("Использовать предмет", "ПКМ", None), ("Бросить предмет", "R", None),
+        ("Поднять предмет / Взаимодействие", "ЛКМ", None),
+        ("Действие", "Space", None),
+        ("Вспомогательные действие / Проверки реакции", "Space", None),
+        ("Активировать способность 1", "E", None),
+        ("Активировать способность 2", "F", None),
+        ("Активировать способность события", "Q", None),
+        ("Дернуться вправо", "Space", None), ("Дернуться влево", "Space", None),
+        ("Повернуть направо", "Right", 1.0),
+        ("Повернуть налево", "Left", 1.0),
+        ("Посмотреть вверх", "Up", 1.0), ("Посмотреть вниз", "Down", 1.0),
+        ("Указать на что-либо", "1", None), ("За мной / Иди сюда", "2", None),
+        ("Открыть круг намерений", "СКМ", None),
+    ],
+    "Режим зрителя": [
+        ("Выживший 1", "1", None), ("Выживший 2", "2", None),
+        ("Выживший 3", "3", None), ("Выживший 4", "4", None),
+        ("Выживший 5", "5", None), ("Выживший 6", "6", None),
+        ("Выживший 7", "7", None), ("Выживший 8", "8", None),
+        ("Убийца 1", "Q", None), ("Убийца 2", "E", None),
+        ("Выбор влево", "A", None), ("Выбор вправо", "D", None),
+        ("Верхняя панель наблюдателя", "Shift", None),
+    ],
+}
 
 # Сканкоды -> английские имена клавиш (независимо от раскладки)
 SCANCODE_MAP = {
@@ -316,6 +372,15 @@ DEFAULT_FORCE = 1.0
 MIN_FORCE = 0.1   # ниже 0.1 нельзя
 FORCE_STEP = 0.1  # шаг слайдера 0.1
 
+# Подписи для интерфейса. Внутренние ключи действий и имена маппингов не меняются.
+ACTION_LABELS = {
+    "Использовать силу": "Применить силу",
+    "Повернуть направо": "Посмотреть вправо",
+    "Повернуть налево": "Посмотреть влево",
+    "Бросить предмет": "Уронить предмет",
+    "Указать на что-либо": "Указать",
+}
+
 # Шапка, которая всегда пишется в начало Input.ini
 INI_HEADER = (
     ";METADATA=(Diff=true, UseCommands=true)\n"
@@ -347,10 +412,10 @@ def save_general_settings(agreed, game_path):
     """Сохраняет согласие и путь, не трогая остальной конфиг."""
     config = make_config_parser()
     config.read(CONFIG_FILE, encoding="utf-8")
-    config[GENERAL_SECTION] = {
-        "agreed": "true" if agreed else "false",
-        "game_path": game_path,
-    }
+    if GENERAL_SECTION not in config:
+        config.add_section(GENERAL_SECTION)
+    config[GENERAL_SECTION]["agreed"] = "true" if agreed else "false"
+    config[GENERAL_SECTION]["game_path"] = game_path
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         config.write(f)
 
@@ -378,7 +443,7 @@ class WarningDialog(QDialog):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} - Предупреждение")
-        self.resize(520, 460)
+        self.setFixedSize(520, 500)
 
         root = QVBoxLayout(self)
 
@@ -390,6 +455,8 @@ class WarningDialog(QDialog):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(QWidget())
         scroll.widget().setLayout(QVBoxLayout())
         scroll.widget().layout().addWidget(text)
@@ -399,11 +466,276 @@ class WarningDialog(QDialog):
 
         # ---------- Кнопка ----------
         btn_row = QHBoxLayout()
-        self.btn_agree = QPushButton("Подтвердить согласие")
+        self.btn_agree = make_button("Подтвердить согласие", "primary")
         btn_row.addWidget(self.btn_agree)
         root.addLayout(btn_row)
 
         self.btn_agree.clicked.connect(self.accept)
+
+
+class DeveloperDialog(QDialog):
+    """Диагностический отчёт; чувствительные пути скрыты по умолчанию."""
+
+    def __init__(self, main_window):
+        super().__init__(main_window)
+        self.main_window = main_window
+        self.setWindowTitle(f"{APP_NAME} — меню разработчика")
+        self.resize(780, 680)
+        self.setMinimumSize(620, 480)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(text_label("Диагностика приложения", "pageTitle"))
+        layout.addWidget(text_label(
+            "Отчёт не содержит назначенных клавиш. Путь к папке пользователя скрыт по умолчанию.",
+            "muted",
+        ))
+
+        self.report = QPlainTextEdit()
+        self.report.setReadOnly(True)
+        self.report.setLineWrapMode(QPlainTextEdit.NoWrap)
+        layout.addWidget(self.report, 1)
+
+        self.show_paths = QCheckBox("Показывать полные пути (включая имя пользователя)")
+        self.show_paths.toggled.connect(self.refresh_report)
+        layout.addWidget(self.show_paths)
+
+        buttons = QHBoxLayout()
+        self.copy_button = make_button("Скопировать отчёт", "primary")
+        self.copy_button.clicked.connect(self.copy_report)
+        buttons.addWidget(self.copy_button)
+        refresh_button = make_button("Проверить ещё раз", "secondary")
+        refresh_button.clicked.connect(self.refresh_report)
+        buttons.addWidget(refresh_button)
+        open_button = make_button("Открыть папку игры", "secondary")
+        open_button.clicked.connect(self.open_game_folder)
+        buttons.addWidget(open_button)
+        test_button = make_button("Проверить запись…", "secondary")
+        test_button.clicked.connect(self.test_write_access)
+        buttons.addWidget(test_button)
+        close_button = make_button("Закрыть")
+        close_button.clicked.connect(self.accept)
+        buttons.addWidget(close_button)
+        layout.addLayout(buttons)
+        self.refresh_report()
+
+    def display_path(self, path):
+        if not path:
+            return "не задан"
+        path = os.path.abspath(path)
+        if self.show_paths.isChecked():
+            return path
+        user_profile = os.environ.get("USERPROFILE", "")
+        if user_profile:
+            try:
+                relative = os.path.relpath(path, user_profile)
+                if relative == os.curdir:
+                    return "%USERPROFILE%"
+                if not relative.startswith(".." + os.sep) and relative != "..":
+                    return os.path.join("%USERPROFILE%", relative)
+            except (ValueError, OSError):
+                pass
+        return "[путь скрыт]"
+
+    def sanitize_text(self, text):
+        if self.show_paths.isChecked():
+            return text
+        replacements = (
+            (os.environ.get("USERPROFILE", ""), "%USERPROFILE%"),
+            (os.environ.get("LOCALAPPDATA", ""), "%LOCALAPPDATA%"),
+            (self.main_window.game_folder, "[папка игры]"),
+            (CONFIG_FILE, "%APP_FOLDER%\\config.cfg"),
+            (sys.executable if not getattr(sys, "frozen", False) else "", "[Python]"),
+        )
+        for source, replacement in replacements:
+            if source:
+                text = text.replace(source, replacement)
+        return text
+
+    @staticmethod
+    def access_status(path, write=False):
+        if not os.path.exists(path):
+            return "не найден"
+        if not os.path.isfile(path) and not os.path.isdir(path):
+            return "объект неподходящего типа"
+        if not os.access(path, os.W_OK if write else os.R_OK):
+            return "нет доступа на запись" if write else "нет доступа на чтение"
+        try:
+            mode = os.stat(path).st_mode
+        except OSError as error:
+            return f"ошибка проверки: {error}"
+        if write and not mode & stat.S_IWRITE:
+            return "атрибут «Только чтение» / нет флага записи"
+        return "доступно для записи" if write else "доступно для чтения"
+
+    @staticmethod
+    def module_status(name):
+        try:
+            return "установлен" if importlib.util.find_spec(name) else "не найден"
+        except (ImportError, ModuleNotFoundError, ValueError):
+            return "не найден"
+
+    @classmethod
+    def safe_access_status(cls, path, write=False):
+        try:
+            return cls.access_status(path, write)
+        except OSError as error:
+            return f"ошибка проверки: {type(error).__name__}: {error}"
+
+    def refresh_report(self):
+        window = self.main_window
+        frozen = bool(getattr(sys, "frozen", False))
+        game_folder = window.game_folder
+        game_ini = os.path.join(game_folder, "Input.ini") if game_folder else ""
+        config_exists = os.path.isfile(CONFIG_FILE)
+        try:
+            config = make_config_parser()
+            loaded_config_files = config.read(CONFIG_FILE, encoding="utf-8")
+            config_readable = bool(loaded_config_files)
+            consent = config.get(GENERAL_SECTION, "agreed", fallback="false").lower() == "true"
+            saved_game_path = config.get(GENERAL_SECTION, "game_path", fallback="")
+            config_error = "" if config_readable else "файл отсутствует или не удалось прочитать"
+        except (OSError, configparser.Error, UnicodeError) as error:
+            config_readable = False
+            consent = False
+            saved_game_path = ""
+            config_error = str(error)
+
+        lines = [
+            f"{APP_NAME} — диагностический отчёт",
+            f"Время проверки: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+            "",
+            "[Программа]",
+            f"Версия: {APP_VERSION}",
+            f"Тип запуска: {'готовый EXE' if frozen else 'исходный код'}",
+            f"Путь к программе: {self.display_path(app_dir())}",
+            f"Архитектура процесса: {platform.architecture()[0]}",
+            "",
+            "[Среда]",
+            f"Windows: {platform.platform()}",
+            f"Python: {'встроен в приложение / наличие подтверждено' if frozen else platform.python_version()}",
+            f"Путь Python: {'внутри EXE' if frozen else self.display_path(sys.executable)}",
+            f"PySide6: {getattr(PySide6, '__version__', 'версия неизвестна')} (установлен)",
+            f"PySide6.QtWidgets: {'встроен и загружен' if frozen else self.module_status('PySide6.QtWidgets')}",
+            f"PySide6.QtCore: {'встроен и загружен' if frozen else self.module_status('PySide6.QtCore')}",
+            f"PySide6.QtGui: {'встроен и загружен' if frozen else self.module_status('PySide6.QtGui')}",
+            f"PySide6.QtNetwork: {'встроен и загружен' if frozen else self.module_status('PySide6.QtNetwork')}",
+            f"Мультимедиа PySide6: {'доступно' if MULTIMEDIA_OK else 'не установлено'}",
+            f"Папка tutorial.mp4: {'найден' if os.path.isfile(self.tutorial_path()) else 'не найден'}",
+            "",
+            "[Dead by Daylight]",
+            f"Папка WindowsClient: {self.display_path(game_folder)}",
+            f"Папка доступна: {'да' if game_folder and os.path.isdir(game_folder) else 'нет'}",
+            f"Input.ini: {self.display_path(game_ini)}",
+            f"Input.ini: {self.safe_access_status(game_ini) if game_ini else 'путь к игре не задан'}",
+            f"Input.ini для записи: {self.safe_access_status(game_ini, write=True) if game_ini and os.path.isfile(game_ini) else 'файл отсутствует; проверка возможна только через пробную запись'}",
+            f"Папка игры доступна для записи: {self.safe_access_status(game_folder, write=True) if game_folder and os.path.isdir(game_folder) else 'нет'}",
+            f"Input.ini только для чтения: {self.readonly_status(game_ini)}",
+            "",
+            "[config.cfg]",
+            f"Путь: {self.display_path(CONFIG_FILE)}",
+            f"Найден: {'да' if config_exists else 'нет'}",
+            f"Читается: {'да' if config_readable else 'нет'}",
+            f"Согласие сохранено: {'да' if consent else 'нет'}",
+            f"Путь к игре сохранён: {'да' if saved_game_path else 'нет'}",
+            f"Путь к игре: {self.display_path(saved_game_path)}",
+            f"Ошибка config.cfg: {self.sanitize_text(config_error) if config_error else 'нет'}",
+            "",
+            "[Привязки (клавиши не включены в отчёт)]",
+        ]
+
+        for mode, tab in window.mode_tabs.items():
+            entries = tab.rows_data()
+            unassigned = sum(not key for _, key, _ in entries)
+            assigned = [key for _, key, _ in entries if key]
+            duplicates = len(assigned) - len(set(assigned))
+            lines.append(
+                f"{mode}: {len(entries)} привязок; пустых: {unassigned}; повторов клавиш: {duplicates}"
+            )
+        page_index = window.pages.currentIndex()
+        selected_mode = MODES[page_index] if page_index < len(MODES) else (
+            "Системные привязки" if page_index == len(MODES) else "Настройки"
+        )
+        lines.append(f"Открытая вкладка: {selected_mode}")
+        lines.extend(["", "[Последняя ошибка]"])
+        if window.last_error:
+            lines.append(self.sanitize_text(window.last_error))
+        else:
+            lines.append("ошибок не зарегистрировано")
+        lines.extend(["", "[Последние события журнала]"])
+        log_lines = window.log_text.toPlainText().splitlines()
+        lines.extend(self.sanitize_text(line) for line in log_lines[-25:])
+        if not log_lines:
+            lines.append("журнал пуст")
+        self.report.setPlainText("\n".join(lines))
+
+    @staticmethod
+    def tutorial_path():
+        candidates = []
+        if getattr(sys, "frozen", False):
+            candidates.extend((
+                os.path.join(os.path.dirname(sys.executable), "tutorial.mp4"),
+                os.path.join(getattr(sys, "_MEIPASS", ""), "tutorial.mp4"),
+            ))
+        candidates.extend((
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "tutorial.mp4"),
+            os.path.abspath("tutorial.mp4"),
+        ))
+        return next((path for path in candidates if os.path.isfile(path)), candidates[0])
+
+    @staticmethod
+    def readonly_status(path):
+        if not path or not os.path.isfile(path):
+            return "файл отсутствует"
+        try:
+            return "да" if not os.stat(path).st_mode & stat.S_IWRITE else "нет"
+        except OSError as error:
+            return f"не удалось определить ({error})"
+
+    def copy_report(self):
+        QApplication.clipboard().setText(self.report.toPlainText())
+        self.copy_button.setText("Отчёт скопирован")
+        QTimer.singleShot(1800, lambda: self.copy_button.setText("Скопировать отчёт"))
+
+    def open_game_folder(self):
+        folder = self.main_window.game_folder
+        if not folder or not os.path.isdir(folder):
+            QMessageBox.information(self, APP_NAME, "Папка игры не найдена. Выберите её в настройках программы.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def test_write_access(self):
+        folder = self.main_window.game_folder
+        if not folder or not os.path.isdir(folder):
+            QMessageBox.warning(self, APP_NAME, "Папка игры не найдена — проверять запись негде.")
+            return
+        answer = QMessageBox.warning(
+            self, "Пробная проверка записи",
+            "Программа создаст в папке игры временный пустой файл, затем удалит его. "
+            "Input.ini изменён не будет. Продолжить?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        test_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=folder,
+                prefix=".dbd-debug-test-", suffix=".tmp", delete=False,
+            ) as test_file:
+                test_path = test_file.name
+                test_file.write("diagnostic write test")
+            os.unlink(test_path)
+            self.main_window.log("Проверка записи в папку игры прошла успешно.")
+            QMessageBox.information(self, APP_NAME, "Запись и удаление временного файла прошли успешно.")
+        except OSError as error:
+            if test_path and os.path.exists(test_path):
+                try:
+                    os.unlink(test_path)
+                except OSError as cleanup_error:
+                    error = OSError(f"{error}; временный файл не удалён ({test_path}): {cleanup_error}")
+            self.main_window.record_error("Пробная проверка записи", error)
+            QMessageBox.warning(self, APP_NAME, f"Проверка записи не прошла:\n{error}")
+        self.refresh_report()
 
 
 if MULTIMEDIA_OK:
@@ -431,21 +763,14 @@ class TutorialDialog(QDialog):
         self.setMinimumSize(640, 420)
 
         self.player = None
-        self.video_started = False
-
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
+        root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(10)
+        root.addWidget(text_label("Видеоурок", "pageTitle"))
 
-        # ---------- Заголовок ----------
-        title = QLabel("Посмотреть видеоурок?")
-        title.setWordWrap(True)
-        title.setAlignment(Qt.AlignCenter)
-        title.setStyleSheet("font-size: 15px; font-weight: bold;")
-        root.addWidget(title)
-
-        # ---------- Плеер: всегда виден, чёрный фон ----------
-        if MULTIMEDIA_OK:
+        self.source_path = self.video_path()
+        available = MULTIMEDIA_OK and os.path.isfile(self.source_path)
+        if available:
             self.video_page = VideoWidget()
             self.video_page.tutorial = self
             self.video_page.setFocusPolicy(Qt.StrongFocus)
@@ -511,11 +836,13 @@ class TutorialDialog(QDialog):
 
             self.player = QMediaPlayer()
             self.player.setAudioOutput(self.audio_output)
-            self.player.setVideoOutput(self.video_page)
-            self.player.setSource(QUrl.fromLocalFile(self.video_path()))
-
             self.player.mediaStatusChanged.connect(self.on_media_status)
             self.player.errorOccurred.connect(self.on_error)
+            # Источник задаём только когда файл реально найден,
+            # иначе FFmpeg ругается "Could not open media"
+            if available:
+                self.player.setVideoOutput(self.video_page)
+                self.player.setSource(QUrl.fromLocalFile(self.source_path))
 
     def video_path(self):
         """Ищет tutorial.mp4: рядом с exe, во временной папке onefile,
@@ -632,6 +959,8 @@ class TutorialDialog(QDialog):
 
     def on_error(self, error, error_string):
         path = self.video_path()
+        if self.parent() is not None and hasattr(self.parent(), "record_error"):
+            self.parent().record_error("Воспроизведение видео", f"{error}: {error_string}")
         QMessageBox.critical(
             self,
             "Ошибка воспроизведения",
@@ -644,760 +973,1157 @@ class TutorialDialog(QDialog):
 
 
 class KeyCaptureButton(QPushButton):
-    """Кнопка: клик -> режим захвата -> записывает клавишу или кнопку мыши.
+    changed = Signal()
+    EMPTY_TEXT = "Не назначена"
+    MODIFIERS = {Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt}
+    # Атрибут уровня класса: события стиля приходят ещё до конца __init__,
+    # и event() не должен падать, обращаясь к capturing.
+    capturing = False
 
-    Фактическая клавиша хранится в self.key_value, а не в тексте кнопки:
-    текст "-" - это только плейсхолдер пустой привязки.
-    """
-    EMPTY_TEXT = "-"
-
-    def __init__(self, key_text="", parent=None):
-        super().__init__(key_text or self.EMPTY_TEXT, parent)
-        self.capturing = False
-        self.key_value = key_text or ""
+    def __init__(self, key_text=""):
+        super().__init__()
+        self.key_value = key_text
+        # setProperty запускает полировку стиля, поэтому сначала все атрибуты
+        self.setProperty("role", "key")
+        self.setToolTip("Нажмите, чтобы назначить клавишу, кнопку мыши или прокрутку."
+                        " Esc — отмена, Backspace — очистка.")
+        self.show_key()
         self.clicked.connect(self.start_capture)
 
+    def show_key(self):
+        self.setText(self.key_value or self.EMPTY_TEXT)
+        update_style(self, "empty", not self.key_value)
+
     def start_capture(self):
+        if self.capturing:
+            return
+        self.setFocus()
         self.capturing = True
-        self.setText("Нажмите клавишу...")
-        self.setStyleSheet("color: gray;")
+        self.setText("Нажмите…")
+        update_style(self, "capturing", True)
         self.grabKeyboard()
         self.grabMouse()
+
+    def event(self, event):
+        if self.capturing:
+            if event.type() == QEvent.ShortcutOverride:
+                event.accept()
+                return True
+            if event.type() == QEvent.KeyPress:
+                # QWidget обрабатывает Tab до keyPressEvent.
+                self.keyPressEvent(event)
+                return True
+        return super().event(event)
 
     def keyPressEvent(self, event):
         if not self.capturing:
             return super().keyPressEvent(event)
-
+        if event.isAutoRepeat():
+            return
         key = event.key()
-        if key == Qt.Key_Escape:
-            # Отмена захвата - привязка не меняется
+        if key == Qt.Key_Escape or key in BLOCKED_KEYS:
             self.stop_capture()
-            return
+        elif key == Qt.Key_Backspace:
+            self.set_key("")
+        elif key not in self.MODIFIERS:
+            self.set_key(self.event_key_name(event))
 
-        # Системные клавиши нельзя - отменяем захват без изменения
-        if key in BLOCKED_KEYS:
-            self.stop_capture()
-            return
+    def keyReleaseEvent(self, event):
+        if not self.capturing:
+            return super().keyReleaseEvent(event)
+        # Удержание Ctrl до нажатия S остаётся частью захвата.
+        if event.key() in self.MODIFIERS and not event.isAutoRepeat():
+            self.set_key(self.event_key_name(event))
 
-        # Backspace - очистить привязку (как в игре): станет пустой
-        if key == Qt.Key_Backspace:
-            self.clear_key()
-            self.stop_capture()
-            return
-
-        # Сначала пробуем определить клавишу по сканкоду (независимо от раскладки)
+    @staticmethod
+    def event_key_name(event):
         name = SCANCODE_MAP.get(event.nativeScanCode())
         if name is None:
-            name = QKeySequence(key).toString() or f"Key {key}"
-
-        name = normalize_key_name(name)
-        self.key_value = name
-        self.setText(name)
-        self.stop_capture()
+            name = {Qt.Key_Control: "Ctrl", Qt.Key_Shift: "Shift", Qt.Key_Alt: "Alt"}.get(event.key())
+        return normalize_key_name(name or QKeySequence(event.key()).toString() or f"Key {event.key()}")
 
     def mousePressEvent(self, event):
-        if self.capturing:
-            name = MOUSE_BUTTONS.get(event.button())
-            if name:
-                self.key_value = name
-                self.setText(name)
-                self.stop_capture()
-            event.accept()
-            return
-        super().mousePressEvent(event)
+        if not self.capturing:
+            return super().mousePressEvent(event)
+        name = MOUSE_BUTTONS.get(event.button())
+        if name:
+            self.set_key(name)
+        event.accept()
 
     def wheelEvent(self, event):
-        """Захват прокрутки колёсика: вверх или вниз."""
         if not self.capturing:
             return super().wheelEvent(event)
-
         delta = event.angleDelta().y()
-        if delta > 0:
-            self.key_value = "Колесо вверх"
-            self.setText(self.key_value)
-            self.stop_capture()
-            event.accept()
-        elif delta < 0:
-            self.key_value = "Колесо вниз"
-            self.setText(self.key_value)
-            self.stop_capture()
-            event.accept()
-        # если delta == 0 (наклон колеса в сторону) - игнорируем, ждём дальше
+        if delta:
+            self.set_key("Колесо вверх" if delta > 0 else "Колесо вниз")
+        event.accept()
+
+    def focusOutEvent(self, event):
+        self.stop_capture()
+        super().focusOutEvent(event)
+
+    def hideEvent(self, event):
+        self.stop_capture()
+        super().hideEvent(event)
 
     def stop_capture(self):
+        if not self.capturing:
+            return
         self.capturing = False
         self.releaseKeyboard()
         self.releaseMouse()
-        self.setStyleSheet("")
-        # Возвращаем текст кнопки к реальному значению привязки
-        self.setText(self.key_value or self.EMPTY_TEXT)
+        update_style(self, "capturing", False)
+        self.show_key()
 
-    def clear_key(self):
-        """Очищает привязку: в интерфейсе пусто, в конфигах тоже пусто."""
-        self.key_value = ""
-        self.setText(self.EMPTY_TEXT)
+    def set_key(self, key):
+        previous = self.key_value
+        self.key_value = key
+        if self.capturing:
+            self.stop_capture()
+        else:
+            self.show_key()
+        if key != previous:
+            self.changed.emit()
 
     def key_text(self):
         return self.key_value
 
 
 class NoWheelComboBox(QComboBox):
-    """Комбобокс, который не листается колёсиком мыши."""
     def wheelEvent(self, event):
         event.ignore()
 
 
 class NoWheelSlider(QSlider):
-    """Слайдер, который не меняется колёсиком мыши."""
     def wheelEvent(self, event):
         event.ignore()
 
 
+def force_steps(value):
+    try:
+        force = float(value)
+    except (TypeError, ValueError):
+        force = DEFAULT_FORCE
+    if not math.isfinite(force):
+        force = DEFAULT_FORCE
+    return round(min(DEFAULT_FORCE, max(MIN_FORCE, force)) / FORCE_STEP)
+
+
 class ForceWidget(QWidget):
-    """Слайдер силы нажатия + числовое значение (0.1 - 1.0, шаг 0.1)."""
+    changed = Signal()
+
     def __init__(self, initial=DEFAULT_FORCE):
         super().__init__()
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 2, 6, 2)
-        # ... дальше всё как было
-
+        layout.setContentsMargins(3, 0, 3, 0)
+        layout.setSpacing(8)
         self.slider = NoWheelSlider(Qt.Horizontal)
-        self.slider.setRange(int(MIN_FORCE * 100), 100)
-        self.slider.setSingleStep(10)
-        self.slider.setPageStep(10)
-
-        initial = round(initial / FORCE_STEP) * FORCE_STEP
-        if initial < MIN_FORCE:
-            initial = MIN_FORCE
-        self.slider.setValue(int(initial * 100))
-
-        self.label = QLabel(f"{initial:.1f}")
-        self.label.setFixedWidth(36)
-
+        self.slider.setAccessibleName("Сила нажатия")
+        self.slider.setRange(force_steps(MIN_FORCE), force_steps(DEFAULT_FORCE))
+        self.slider.setPageStep(1)
+        self.slider.setValue(force_steps(initial))
+        self.label = text_label("", "forceValue")
+        self.label.setFixedWidth(28)
+        self.label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.slider.valueChanged.connect(self._update)
-        layout.addWidget(self.slider)
+        layout.addWidget(self.slider, 1)
         layout.addWidget(self.label)
         self._update()
 
     def _update(self):
-        # Округляем к сетке 0.1: при перетаскивании мышью Qt выдаёт
-        # промежуточные значения (например, 33), а нам нужны только десятые
-        snapped = round(self.slider.value() / 10) * 10
-        if snapped != self.slider.value():
-            self.slider.blockSignals(True)
-            self.slider.setValue(snapped)
-            self.slider.blockSignals(False)
-
-        self.label.setText(f"{snapped / 100:.1f}")
+        self.label.setText(f"{self.value():.1f}")
+        self.changed.emit()
 
     def value(self):
-        return round(self.slider.value() / 10) * 10 / 100
+        return self.slider.value() / round(1 / FORCE_STEP)
 
 
-class ModeTab(QWidget):
-    """Одна вкладка режима: таблица действий + кнопки."""
-    save_requested = Signal()
+def text_label(text, style_name):
+    label = QLabel(text)
+    label.setObjectName(style_name)
+    return label
 
-    def __init__(self, mode, parent=None):
-        super().__init__(parent)
-        self.mode = mode
 
+def make_button(text, role=None, symbol=None):
+    button = QPushButton(text)
+    if role:
+        button.setProperty("role", role)
+    if symbol:
+        button.setIcon(icon(symbol))
+    return button
+
+
+class BindingsPage(QWidget):
+    changed = Signal()
+
+    def __init__(self, editable):
+        super().__init__()
+        self.editable = editable
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(10)
 
-        # ---------- Список действий ----------
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Действие", "Клавиша", "Сила нажатия"])
-        self.table.verticalHeader().setVisible(False)
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Поиск по действию или клавише")
+        self.search.setAccessibleName("Поиск по действию или клавише")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(340)
+        self.search.textChanged.connect(self.update_filter)
+        toolbar.addWidget(self.search, 1)
+        toolbar.addStretch()
+        self.count = text_label("", "count")
+        toolbar.addWidget(self.count)
+        if editable:
+            self.btn_add = make_button("Добавить действие", "secondary", "plus")
+            self.btn_add.clicked.connect(self.on_add)
+            toolbar.addWidget(self.btn_add)
+        root.addLayout(toolbar)
 
+        card = QWidget()
+        card.setObjectName("tableCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(1, 1, 1, 1)
+        self.views = QStackedWidget()
+        card_layout.addWidget(self.views)
+        headers = ["Действие", "Клавиша", "Сила"]
+        if editable:
+            headers.append("")
+        self.table = QTableWidget(0, len(headers))
+        self.table.setHorizontalHeaderLabels(headers)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(49)
+        self.table.setShowGrid(False)
+        self.table.setSelectionMode(QTableWidget.NoSelection)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setFocusPolicy(Qt.NoFocus)
         header = self.table.horizontalHeader()
+        header.setSectionsClickable(False)
         header.setSectionResizeMode(0, QHeaderView.Stretch)
         header.setSectionResizeMode(1, QHeaderView.Fixed)
-        header.setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.setColumnWidth(1, 170)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        header.setSectionResizeMode(2, QHeaderView.Fixed)
+        self.table.setColumnWidth(1, 156)
+        self.table.setColumnWidth(2, 132)
+        if editable:
+            header.setSectionResizeMode(3, QHeaderView.Fixed)
+            self.table.setColumnWidth(3, 42)
+        self.views.addWidget(self.table)
 
-        root.addWidget(self.table)
+        empty = QWidget()
+        empty_layout = QVBoxLayout(empty)
+        empty_layout.setContentsMargins(18, 18, 18, 18)
+        empty_layout.addStretch()
+        self.empty_title = text_label("", "emptyTitle")
+        self.empty_title.setAlignment(Qt.AlignCenter)
+        self.empty_hint = text_label("", "muted")
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.setAlignment(Qt.AlignCenter)
+        self.btn_empty = make_button("", "secondary")
+        self.btn_empty.clicked.connect(self.on_empty_action)
+        empty_layout.addWidget(self.empty_title)
+        empty_layout.addWidget(self.empty_hint)
+        empty_layout.addSpacing(7)
+        empty_layout.addWidget(self.btn_empty, alignment=Qt.AlignHCenter)
+        empty_layout.addStretch()
+        self.views.addWidget(empty)
+        root.addWidget(card, 1)
+        root.addWidget(text_label(
+            "Esc — отменить захват  ·  Backspace — очистить привязку" if editable
+            else "В системных привязках можно изменить силу двух осей мыши.", "muted"
+        ))
+        self.update_filter()
 
-        # ---------- Кнопки ----------
-        btn_row = QHBoxLayout()
-        self.btn_add = QPushButton("+ Добавить действие")
-        self.btn_del = QPushButton("- Удалить")
-        self.btn_save = QPushButton("Сохранить")
-        self.lbl_save_hint = QLabel("")
-        self.lbl_save_hint.setStyleSheet("color: #c0392b;")
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 610
+        self.table.setColumnWidth(1, 126 if compact else 156)
+        self.table.setColumnWidth(2, 95 if compact else 132)
 
-        btn_row.addWidget(self.btn_add)
-        btn_row.addWidget(self.btn_del)
-        btn_row.addStretch()
-        btn_row.addWidget(self.lbl_save_hint)
-        btn_row.addWidget(self.btn_save)
-        root.addLayout(btn_row)
-
-        self.btn_add.clicked.connect(self.on_add)
-        self.btn_del.clicked.connect(self.on_del)
-        self.table.itemSelectionChanged.connect(self.update_del_button)
-        self.btn_save.clicked.connect(self.save_requested)
-
-    # ---------- Помощники ----------
-    def bind_for(self, action_name):
-        """Возвращает бинд действия в этом режиме или None."""
-        return ACTION_BINDS.get(self.mode, {}).get(action_name)
-
-    def has_scale(self, action_name):
-        bind = self.bind_for(action_name)
-        return bind is not None and bind[2] is not None
-
-    # ---------- Работа со списком ----------
-    def add_row(self, action_name="Вперёд", key_text="", force=DEFAULT_FORCE):
+    def add_empty_row(self):
         row = self.table.rowCount()
         self.table.insertRow(row)
+        return row
 
-        combo_action = NoWheelComboBox()
-        combo_action.addItems(ACTIONS.get(self.mode, []))
-        if action_name in ACTIONS.get(self.mode, []):
-            combo_action.setCurrentText(action_name)
-        combo_action.currentTextChanged.connect(
-            lambda text, r=row: self.on_action_changed(r, text)
-        )
-        self.table.setCellWidget(row, 0, combo_action)
+    def set_cell(self, row, column, widget):
+        cell = QWidget()
+        cell.setObjectName("tableCell")
+        cell.setProperty("alternate", bool(row % 2))
+        layout = QHBoxLayout(cell)
+        layout.setContentsMargins(8, 5, 5, 5)
+        layout.addWidget(widget)
+        self.table.setCellWidget(row, column, cell)
 
-        self.table.setCellWidget(row, 1, KeyCaptureButton(key_text))
+    def cell(self, row, column):
+        return self.table.cellWidget(row, column).layout().itemAt(0).widget()
 
-        # Слайдер силы - только для действий, у которых есть Scale
-        if self.has_scale(combo_action.currentText()):
-            self.table.setCellWidget(row, 2, ForceWidget(force))
+    def set_force(self, row, force):
+        if force is None:
+            widget = text_label("—", "dash")
+            widget.setAlignment(Qt.AlignCenter)
         else:
-            self.table.setCellWidget(row, 2, None)
+            widget = ForceWidget(force)
+            widget.changed.connect(self.changed)
+        self.set_cell(row, 2, widget)
 
-    def on_action_changed(self, row, text):
-        """При смене действия перестраиваем колонку силы."""
-        old = self.table.cellWidget(row, 2)
-        if old is not None:
-            self.table.removeCellWidget(row, 2)
+    def read_force(self, row):
+        widget = self.cell(row, 2)
+        return widget.value() if isinstance(widget, ForceWidget) else None
 
-        if self.has_scale(text):
-            self.table.setCellWidget(row, 2, ForceWidget(DEFAULT_FORCE))
-        else:
-            self.table.setCellWidget(row, 2, None)
+    def update_filter(self):
+        query = self.search.text().strip().casefold().split()
+        total = self.table.rowCount()
+        shown = 0
+        binding_total = total - sum(
+            self.is_group_row(row) for row in range(total)
+        ) if self.editable else total
+        visible_rows = {}
+        for row in range(total):
+            if self.editable and self.is_group_row(row):
+                continue
+            action = self.cell(row, 0)
+            key = self.cell(row, 1)
+            if self.editable:
+                name, value = action.currentText(), key.key_text() or key.EMPTY_TEXT
+            else:
+                name, value = action.text(), key.text()
+            haystack = f"{name} {value} {KEY_TO_UE.get(value, value)}".casefold()
+            visible = all(term in haystack for term in query)
+            visible_rows[row] = visible
+            shown += visible
+        for row in range(total):
+            if self.editable and self.is_group_row(row):
+                next_header = next((index for index in range(row + 1, total)
+                                    if self.is_group_row(index)), total)
+                group_has_visible_rows = any(visible_rows.get(index, False)
+                                             for index in range(row + 1, next_header))
+                self.table.setRowHidden(row, not group_has_visible_rows)
+            else:
+                self.table.setRowHidden(row, not visible_rows.get(row, False))
+        self.count.setText(f"{shown} из {binding_total}" if query else f"Строк: {binding_total}")
+        self.views.setCurrentIndex(0 if shown else 1)
+        self.empty_title.setText("Ничего не найдено" if query else "Привязок пока нет")
+        self.empty_hint.setText("Попробуйте другое название действия или клавиши." if query
+                                else "Выберите действие и назначьте ему клавишу или кнопку мыши.")
+        self.btn_empty.setText("Очистить поиск" if query else "Добавить действие")
 
-        self.update_del_button()
+    def on_empty_action(self):
+        if self.search.text().strip():
+            self.search.clear()
+            self.search.setFocus()
+        elif self.editable:
+            self.on_add()
+
+
+class ModeTab(BindingsPage):
+    GROUPS = {
+        "Убийца": (
+            ("ДВИЖЕНИЕ", ("Вперёд", "Назад", "Влево", "Вправо", "Атаковать")),
+            ("ВЗАИМОДЕЙСТВИЕ", (
+                "Использовать силу", "Вторичная сила", "Активировать способность 1",
+                "Активировать способность 2", "Активировать способность события",
+                "Бросить выжившего", "Взаимодействие / Поднять выжившего",
+            )),
+            ("КАМЕРА", ("Повернуть направо", "Повернуть налево", "Посмотреть вверх", "Посмотреть вниз")),
+        ),
+        "Выживший": (
+            ("ДВИЖЕНИЕ", ("Вперёд", "Назад", "Влево", "Вправо", "Бежать", "Пригнуться")),
+            ("ВЗАИМОДЕЙСТВИЕ", (
+                "Использовать предмет", "Бросить предмет", "Поднять предмет / Взаимодействие",
+                "Действие", "Вспомогательные действие / Проверки реакции",
+                "Активировать способность 1", "Активировать способность 2",
+                "Активировать способность события", "Дернуться вправо", "Дернуться влево",
+            )),
+            ("КАМЕРА", ("Повернуть направо", "Повернуть налево", "Посмотреть вверх", "Посмотреть вниз")),
+            ("ОБЩЕНИЕ", ("Указать на что-либо", "За мной / Иди сюда", "Открыть круг намерений")),
+        ),
+    }
+
+    def __init__(self, mode):
+        self.mode = mode
+        super().__init__(editable=True)
+
+    def is_group_row(self, row):
+        cell = self.table.cellWidget(row, 0)
+        if not cell or not cell.layout() or not cell.layout().count():
+            return False
+        widget = cell.layout().itemAt(0).widget()
+        return bool(widget and widget.property("groupHeader"))
+
+    def add_group_header(self, title):
+        row = self.add_empty_row()
+        header = text_label(title, "groupHeader")
+        header.setProperty("groupHeader", True)
+        self.set_cell(row, 0, header)
+        self.table.setSpan(row, 0, 1, self.table.columnCount())
+        self.table.setRowHeight(row, 31)
+        return row
+
+    def rebuild_grouped_rows(self, rows):
+        groups = self.GROUPS.get(self.mode)
+        if not groups:
+            self.table.setRowCount(0)
+            for action, key, force in rows:
+                if action in ACTIONS[self.mode]:
+                    self.add_row(action, key, force)
+            self.update_filter()
+            return
+
+        rows_by_action = {}
+        for action, key, force in rows:
+            rows_by_action.setdefault(action, []).append((action, key, force))
+
+        self.table.setRowCount(0)
+        grouped_actions = set()
+        for title, actions in groups:
+            group_rows = [entry for action in actions for entry in rows_by_action.get(action, ())]
+            if not group_rows:
+                continue
+            self.add_group_header(title)
+            for action, key, force in group_rows:
+                self.add_row(action, key, force)
+                grouped_actions.add(action)
+
+        other_rows = [entry for action, entries in rows_by_action.items()
+                      if action not in grouped_actions for entry in entries]
+        if other_rows:
+            self.add_group_header("ДРУГОЕ")
+            for action, key, force in other_rows:
+                self.add_row(action, key, force)
+        self.update_filter()
+
+    def has_scale(self, action):
+        return ACTION_BINDS[self.mode][action][2] is not None
+
+    def add_row(self, action=None, key_text="", force=DEFAULT_FORCE):
+        row = self.add_empty_row()
+        combo = NoWheelComboBox()
+        combo.setAccessibleName("Действие")
+        for action_name in ACTIONS[self.mode]:
+            combo.addItem(ACTION_LABELS.get(action_name, action_name), action_name)
+        if action is not None:
+            action_index = combo.findData(action)
+            if action_index >= 0:
+                combo.setCurrentIndex(action_index)
+        self.set_cell(row, 0, combo)
+        key = KeyCaptureButton(key_text)
+        self.set_cell(row, 1, key)
+        self.set_force(row, force if self.has_scale(combo.currentData()) else None)
+        remove = make_button("", "remove", "remove")
+        remove.setToolTip("Удалить привязку")
+        self.set_cell(row, 3, remove)
+        self.update_row_labels(combo.currentText(), key, remove)
+        combo.currentIndexChanged.connect(lambda _index: self.on_action_changed(
+            combo, key, remove, combo.currentData()
+        ))
+        key.changed.connect(self.on_row_changed)
+        remove.clicked.connect(lambda: self.remove_binding(combo))
+        return combo
+
+    @staticmethod
+    def update_row_labels(action, key, remove):
+        key.setAccessibleName(f"Клавиша: {action}")
+        remove.setAccessibleName(f"Удалить: {action}")
+
+    def row_for(self, combo):
+        for row in range(self.table.rowCount()):
+            if self.is_group_row(row):
+                continue
+            if self.cell(row, 0) is combo:
+                return row
+        return -1
+
+    def on_action_changed(self, combo, key, remove, action):
+        row = self.row_for(combo)
+        if row < 0:
+            return
+        force = self.read_force(row)
+        if self.has_scale(action) and force is None:
+            self.set_force(row, DEFAULT_FORCE)
+        elif not self.has_scale(action) and force is not None:
+            self.set_force(row, None)
+        self.update_row_labels(combo.currentText(), key, remove)
+        if self.mode in self.GROUPS:
+            self.rebuild_grouped_rows(self.rows_data())
+        self.on_row_changed()
+
+    def on_row_changed(self):
+        self.update_filter()
+        self.changed.emit()
 
     def on_add(self):
-        self.add_row()
+        self.search.clear()
+        if self.mode in self.GROUPS:
+            rows = self.rows_data()
+            first_action = next((action for action in ACTIONS[self.mode]
+                                 if any(action in actions for _, actions in self.GROUPS[self.mode])),
+                                ACTIONS[self.mode][0])
+            rows.append((first_action, "", DEFAULT_FORCE))
+            self.rebuild_grouped_rows(rows)
+            combo = next(self.cell(row, 0) for row in reversed(range(self.table.rowCount()))
+                         if not self.is_group_row(row) and self.cell(row, 0).currentData() == first_action
+                         and not self.cell(row, 1).key_text())
+        else:
+            combo = self.add_row()
+        self.on_row_changed()
+        self.table.scrollToBottom()
+        combo.setFocus()
 
-    def on_del(self):
-        row = self.table.currentRow()
-        if row >= 0:
-            self.table.removeRow(row)
-        self.update_del_button()
-
-    def update_del_button(self):
-        """Кнопка удаления показывает, что именно будет удалено."""
-        row = self.table.currentRow()
+    def remove_binding(self, combo):
+        row = self.row_for(combo)
         if row < 0:
-            self.btn_del.setText("- Удалить")
             return
+        self.cell(row, 1).stop_capture()
+        binding_index = sum(not self.is_group_row(position) for position in range(row))
+        remaining = [entry for index, entry in enumerate(self.rows_data()) if index != binding_index]
+        if self.mode in self.GROUPS:
+            self.rebuild_grouped_rows(remaining)
+        else:
+            self.table.removeRow(row)
+            for index in range(row, self.table.rowCount()):
+                for column in range(self.table.columnCount()):
+                    update_style(self.table.cellWidget(index, column), "alternate", bool(index % 2))
+        self.on_row_changed()
+        visible = [index for index in range(self.table.rowCount())
+                   if not self.table.isRowHidden(index)
+                   and not (self.mode in self.GROUPS and self.is_group_row(index))]
+        if visible:
+            next_row = next((index for index in visible if index >= row), visible[-1])
+            self.cell(next_row, 3).setFocus()
+        else:
+            self.btn_empty.setFocus()
 
-        combo = self.table.cellWidget(row, 0)
-        key_btn = self.table.cellWidget(row, 1)
-        if combo is None or key_btn is None:
-            self.btn_del.setText("- Удалить")
-            return
-
-        name = combo.currentText()
-        key = key_btn.key_text() or "клавиша не задана"
-        self.btn_del.setText(f"- Удалить: {name} [{key}]")
-
-    # ---------- Подсказка у кнопки Сохранить ----------
-    def set_save_hint(self, text):
-        """Красная надпись причины блокировки сохранения (или пустая строка)."""
-        self.lbl_save_hint.setText(text)
-
-    # ---------- Данные для конфига ----------
     def rows_data(self):
-        """Список строк (действие, клавиша, сила).
-
-        Пустая клавиша сохраняется как пустая: в конфиге будет "Действие||сила",
-        в Input.ini - Key= без значения.
-        """
-        result = []
+        rows = []
         for row in range(self.table.rowCount()):
-            combo = self.table.cellWidget(row, 0)
-            key_btn = self.table.cellWidget(row, 1)
-            force_w = self.table.cellWidget(row, 2)
-            force = force_w.value() if force_w is not None else None
-            result.append((combo.currentText(), key_btn.key_text(), force))
-        return result
+            if self.is_group_row(row):
+                continue
+            rows.append((self.cell(row, 0).currentData(), self.cell(row, 1).key_text(), self.read_force(row)))
+        return rows
 
     def set_rows(self, rows):
-        """Заливает в таблицу список строк (действие, клавиша, сила).
-
-        Пустая клавиша - валидная строка: кнопка покажет "-", конфиг - пустое значение.
-        """
+        if self.mode in self.GROUPS:
+            self.rebuild_grouped_rows(rows)
+            return
         self.table.setRowCount(0)
         for action, key, force in rows:
-            if action not in ACTIONS.get(self.mode, []):
-                continue
-            if force is None or force == "":
-                force = DEFAULT_FORCE
-            try:
-                force = float(force)
-            except (TypeError, ValueError):
-                force = DEFAULT_FORCE
-            if force < MIN_FORCE:
-                force = MIN_FORCE
-            self.add_row(action, key, force)
+            if action in ACTIONS[self.mode]:
+                self.add_row(action, key, force)
+        self.update_filter()
 
 
-def make_gamepad_placeholder():
-    """Подвкладка Джостик - заглушка, функционала нет и не планируется."""
-    gp = QWidget()
-    gp_root = QVBoxLayout(gp)
-    gp_root.setContentsMargins(8, 8, 8, 8)
-
-    table = QTableWidget(0, 3)
-    table.setHorizontalHeaderLabels(["Действие", "Клавиша", "Сила нажатия"])
-    table.verticalHeader().setVisible(False)
-
-    header = table.horizontalHeader()
-    header.setSectionResizeMode(0, QHeaderView.Stretch)
-    header.setSectionResizeMode(1, QHeaderView.Fixed)
-    header.setSectionResizeMode(2, QHeaderView.Stretch)
-    table.setColumnWidth(1, 170)
-    table.setEditTriggers(QTableWidget.NoEditTriggers)
-
-    # Строка-заглушка на всю ширину таблицы
-    table.insertRow(0)
-    placeholder = QTableWidgetItem("Планируется в следущих обновлениях")
-    placeholder.setTextAlignment(Qt.AlignCenter)
-    table.setSpan(0, 0, 1, 3)
-    table.setItem(0, 0, placeholder)
-
-    gp_root.addWidget(table)
-    return gp
-
-
-class LockedTab(QWidget):
-    """Вкладка неизменяемых привязок.
-
-    Строки создаются один раз из LOCKED_BINDS. Действие и клавишу менять
-    нельзя. Слайдер силы есть только у строк типа axis (Turn / LookUp),
-    у строк типа action (Неизвестно) силы нет вообще.
-    Добавлять/удалять строки нельзя.
-    """
-    def __init__(self, parent=None):
-        super().__init__(parent)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Действие", "Клавиша", "Сила нажатия"])
-        self.table.verticalHeader().setVisible(False)
-
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.Fixed)
-        header.setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.setColumnWidth(1, 170)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-
-        root.addWidget(self.table)
-
-        # Строим фиксированные строки
-        for btype, mapping, base_scale, ue_key, action_name in LOCKED_BINDS:
-            self.add_locked_row(btype, mapping, base_scale, ue_key, action_name)
-
-    def add_locked_row(self, btype, mapping, base_scale, ue_key, action_name):
-        row = self.table.rowCount()
-        self.table.insertRow(row)
-
-        # Действие - просто текст, без выпадающего списка
-        label = QTableWidgetItem(action_name)
-        label.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-        self.table.setItem(row, 0, label)
-
-        # Клавиша - неактивная кнопка, захват невозможен
-        key_btn = QPushButton(ue_key)
-        key_btn.setEnabled(False)
-        self.table.setCellWidget(row, 1, key_btn)
-
-        # Слайдер - только у строк с Scale (axis)
-        if btype == "axis":
-            self.table.setCellWidget(row, 2, ForceWidget(DEFAULT_FORCE))
-        else:
-            self.table.setCellWidget(row, 2, None)
+class LockedTab(BindingsPage):
+    def __init__(self):
+        super().__init__(editable=False)
+        for btype, mapping, _, ue_key, action_name in LOCKED_BINDS:
+            row = self.add_empty_row()
+            name = QLabel(mapping if action_name == "Неизвестно" else action_name)
+            name.setToolTip(mapping)
+            self.set_cell(row, 0, name)
+            key = text_label(UE_TO_DISPLAY.get(ue_key, ue_key), "lockedKey")
+            key.setAlignment(Qt.AlignCenter)
+            key.setToolTip(ue_key)
+            self.set_cell(row, 1, key)
+            self.set_force(row, DEFAULT_FORCE if btype == "axis" else None)
+        self.update_filter()
 
     def rows_data(self):
-        """Список строк (тип, маппинг, клавиша движка, сила)."""
-        result = []
-        for row, (btype, mapping, base_scale, ue_key, action_name) in enumerate(LOCKED_BINDS):
-            force_w = self.table.cellWidget(row, 2)
-            force = force_w.value() if force_w is not None else None
-            result.append((btype, mapping, ue_key, force))
-        return result
+        return [(btype, mapping, key, self.read_force(row))
+                for row, (btype, mapping, _, key, _) in enumerate(LOCKED_BINDS)]
 
     def set_forces(self, forces):
-        """Применяет сохранённые силы к строкам типа axis по порядку."""
-        for row, force in enumerate(forces):
-            if row >= self.table.rowCount():
-                break
-            if force is None or force == "":
-                continue
-            try:
-                force = float(force)
-            except (TypeError, ValueError):
-                continue
-            if force < MIN_FORCE:
-                force = MIN_FORCE
-            force_w = self.table.cellWidget(row, 2)
-            if force_w is not None:
-                force_w.slider.setValue(int(force * 100))
+        for row, (btype, mapping, _, key, _) in enumerate(LOCKED_BINDS):
+            if btype == "axis" and (btype, mapping, key) in forces:
+                self.cell(row, 2).slider.setValue(force_steps(forces[btype, mapping, key]))
+
+
+def default_game_folder():
+    local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+    return os.path.join(local, "DeadByDaylight", "Saved", "Config", "WindowsClient")
+
+
+def game_folder_problem(folder):
+    if not folder:
+        return "Выберите папку WindowsClient"
+    if os.path.basename(os.path.normpath(folder)).lower() != "windowsclient":
+        return "Путь должен вести в папку WindowsClient"
+    if not os.path.isdir(folder):
+        return "Папка WindowsClient недоступна"
+    ini_path = os.path.join(folder, "Input.ini")
+    if os.path.exists(ini_path) and not os.path.isfile(ini_path):
+        return "Input.ini должен быть файлом"
+    return ""
+
+
+def write_game_ini(path, content):
+    """Replace Input.ini only after the complete new file is ready."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=os.path.dirname(path),
+            prefix=".dbd-input-", suffix=".tmp", delete=False,
+        ) as file:
+            temporary = file.name
+            file.write(content)
+        original_mode = os.stat(path).st_mode if os.path.exists(path) else None
+        original_readonly = original_mode is not None and not original_mode & stat.S_IWRITE
+        if original_readonly:
+            os.chmod(path, original_mode | stat.S_IWRITE)
+        try:
+            os.replace(temporary, path)
+        except OSError:
+            if original_readonly:
+                os.chmod(path, original_mode)
+            raise
+        temporary = None
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(720, 560)
-
-        # ---------- Вкладки режимов ----------
-        self.tabs = QTabWidget()
+        self.resize(1040, 740)
+        self.setMinimumSize(720, 500)
+        self.game_folder = ""
+        self.applying = False
+        self.last_error = ""
         self.mode_tabs = {}
-        for mode in MODES:
-            page = QWidget()
-            page_root = QVBoxLayout(page)
-            page_root.setContentsMargins(4, 4, 4, 4)
+        self.network_manager = QNetworkAccessManager(self)
+        self.nav_group = QButtonGroup(self)
+        self.status_timer = QTimer(self)
+        self.status_timer.setSingleShot(True)
+        self.status_timer.setInterval(100)
+        self.status_timer.timeout.connect(self.refresh_apply_status)
 
-            sub_tabs = QTabWidget()
+        shell = QWidget()
+        shell.setObjectName("shell")
+        shell_layout = QHBoxLayout(shell)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+        shell_layout.setSpacing(0)
+        self.setCentralWidget(shell)
+
+        sidebar = QWidget()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(196)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(14, 20, 14, 0)
+        sidebar_layout.setSpacing(5)
+        brand = text_label("DbD Control Config", "brand")
+        sidebar_layout.addWidget(brand)
+        sidebar_layout.addWidget(text_label(f"Версия {APP_VERSION}", "brandCaption"))
+        sidebar_layout.addSpacing(29)
+        shell_layout.addWidget(sidebar)
+
+        workspace = QWidget()
+        workspace_layout = QVBoxLayout(workspace)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(0)
+        panel = QWidget()
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(22, 18, 22, 12)
+        panel_layout.setSpacing(10)
+        self.page_category = text_label("", "eyebrow")
+        self.page_title = text_label("", "pageTitle")
+        self.page_hint = text_label("", "muted")
+        self.page_hint.setWordWrap(True)
+        heading = QVBoxLayout()
+        heading.setSpacing(3)
+        heading.addWidget(self.page_category)
+        heading.addWidget(self.page_title)
+        heading.addWidget(self.page_hint)
+        panel_layout.addLayout(heading)
+        panel_layout.addSpacing(3)
+        self.pages = QStackedWidget()
+        panel_layout.addWidget(self.pages, 1)
+        workspace_layout.addWidget(panel, 1)
+        workspace_layout.addWidget(self.make_footer())
+        shell_layout.addWidget(workspace, 1)
+
+        pages = []
+        for mode, symbol in zip(MODES, ("killer", "survivor", "spectator")):
             tab = ModeTab(mode)
-            tab.save_requested.connect(self.save_to_input_ini)
-            sub_tabs.addTab(tab, "Клавиатура")
-            sub_tabs.addTab(make_gamepad_placeholder(), "Джостик")
-
-            page_root.addWidget(sub_tabs)
-            self.tabs.addTab(page, mode)
+            tab.changed.connect(self.status_timer.start)
             self.mode_tabs[mode] = tab
-
-        # ---------- Неизменяемые привязки ----------
+            pages.append((mode, "КЛАВИАТУРА И МЫШЬ", "Назначайте клавиши, кнопки и прокрутку мыши.", symbol, tab))
         self.locked_tab = LockedTab()
-        locked_page = QWidget()
-        locked_root = QVBoxLayout(locked_page)
-        locked_root.setContentsMargins(4, 4, 4, 4)
+        self.locked_tab.changed.connect(self.status_timer.start)
+        pages.extend([
+            ("Системные привязки", "КЛАВИАТУРА И МЫШЬ", "Фиксированные действия и настройка осей мыши.",
+             "locked", self.locked_tab),
+            ("Настройки", "ПРОГРАММА", "Конфигурация игры, видеоурок и журнал.", "settings", self.make_settings_page()),
+        ])
+        self.page_headers = []
+        for index, (title, category, hint, symbol, page) in enumerate(pages):
+            self.page_headers.append((title, category, hint))
+            self.pages.addWidget(page)
+            button = make_button(title, "nav", symbol)
+            button.setCheckable(True)
+            self.nav_group.addButton(button, index)
+            sidebar_layout.addWidget(button)
+        sidebar_layout.addWidget(FogArtwork(), 1)
+        self.nav_group.idClicked.connect(self.show_page)
+        self.show_page(0)
 
-        locked_sub_tabs = QTabWidget()
-        locked_sub_tabs.addTab(self.locked_tab, "Клавиатура")
-        locked_sub_tabs.addTab(make_gamepad_placeholder(), "Джостик")
-        locked_root.addWidget(locked_sub_tabs)
-
-        self.tabs.addTab(locked_page, LOCKED_MODE)
-
-        # ---------- Настройки ----------
-        self.tabs.addTab(self._make_settings_tab(), "Настройки")
-        self.setCentralWidget(self.tabs)
-
+        self.apply_shortcut = QShortcut(QKeySequence.StandardKey.Save, self)
+        self.apply_shortcut.setAutoRepeat(False)
+        self.apply_shortcut.activated.connect(self.save_to_input_ini)
+        self.developer_shortcut = QShortcut(QKeySequence("Ctrl+Shift+F12"), self)
+        self.developer_shortcut.setAutoRepeat(False)
+        self.developer_shortcut.activated.connect(self.show_developer_menu)
         self.load_config()
-        self.refresh_save_hints()
-        self.log("DbD Control Config (1.4.0) запущена.")
+        if not self.game_folder and os.path.isdir(default_game_folder()):
+            self.game_folder = default_game_folder()
+        self.refresh_game_folder()
+        self.log(f"{APP_NAME} запущена.")
 
-    # ---------- Вкладка настроек ----------
-    def _make_settings_tab(self):
-        """Вкладка настроек: путь до папки WindowsClient, возврат к
-        стандартным биндам, сброс программы и лог событий."""
-        tab = QWidget()
-        root = QVBoxLayout(tab)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(10)
+    def show_page(self, index):
+        self.nav_group.button(index).setChecked(True)
+        self.pages.setCurrentIndex(index)
+        title, category, hint = self.page_headers[index]
+        self.page_title.setText(title)
+        self.page_category.setText(category)
+        self.page_hint.setText(hint)
 
-        # ---------- Блок с папкой игры ----------
-        box = QGroupBox("Папка конфигурации игры")
-        box_layout = QVBoxLayout(box)
-        box_layout.setContentsMargins(12, 8, 12, 12)
-
-        hint = QLabel(
-            "Обычно она находится по пути:\n"
-            "C:/Users/ВашеИмя/AppData/Local/DeadByDaylight/Saved/Config/WindowsClient"
-        )
-        hint.setStyleSheet("color: gray;")
-        box_layout.addWidget(hint)
-
-        # Поле с путём: можно копировать, вручную менять нельзя
-        self.ed_path = QLineEdit()
-        self.ed_path.setPlaceholderText("Путь не выбран - нажмите «Обзор...»")
-        self.ed_path.setReadOnly(True)
-
-        btn_browse = QPushButton("Обзор...")
-        btn_browse.setFixedWidth(110)
-        btn_browse.clicked.connect(self.on_browse)
-
+    def make_footer(self):
+        footer = QWidget()
+        footer.setObjectName("footer")
+        layout = QVBoxLayout(footer)
+        layout.setContentsMargins(22, 9, 22, 12)
+        layout.setSpacing(7)
         path_row = QHBoxLayout()
-        path_row.addWidget(self.ed_path, 1)
-        path_row.addWidget(btn_browse)
-        box_layout.addLayout(path_row)
+        path_row.setSpacing(8)
+        path_row.addWidget(text_label("Input.ini", "muted"))
+        self.path_view = QLineEdit()
+        self.path_view.setObjectName("filePath")
+        self.path_view.setAccessibleName("Путь к Input.ini")
+        self.path_view.setPlaceholderText("Папка игры не выбрана")
+        self.path_view.setReadOnly(True)
+        self.path_view.setMinimumWidth(0)
+        path_row.addWidget(self.path_view, 1)
+        browse = make_button("Выбрать папку…")
+        browse.clicked.connect(self.on_browse)
+        path_row.addWidget(browse)
+        layout.addLayout(path_row)
 
-        root.addWidget(box)
+        apply_row = QHBoxLayout()
+        apply_row.setSpacing(10)
+        self.status = text_label("", "status")
+        self.status.setWordWrap(True)
+        apply_row.addWidget(self.status, 1)
+        self.btn_apply = make_button("Применить к игре", "primary")
+        self.btn_apply.clicked.connect(self.save_to_input_ini)
+        apply_row.addWidget(self.btn_apply)
+        layout.addLayout(apply_row)
+        return footer
 
-        # ---------- Возврат к стандартным биндам ----------
-        ro_box = QGroupBox("Возврат к стандартным биндам")
-        ro_layout = QVBoxLayout(ro_box)
-        ro_layout.setContentsMargins(12, 8, 12, 12)
-
-        ro_hint = QLabel(
-            "Если вы снимете галочку «Только чтение» с файла Input.ini,\n"
-            "то при заходе в игру ваши бинды слетят до стандартных.\n"
-            "(Нужно только чтобы вернуть всё как было)"
+    def make_settings_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 2, 0)
+        layout.setSpacing(9)
+        settings = (
+            ("Стандартное управление", "Вернуть игровые клавиши по умолчанию и записать их в Input.ini.",
+             "Стандартное управление", self.restore_standard_controls),
+            ("Файл Input.ini", "Разрешить игре изменять Input.ini, сняв атрибут «Только чтение».",
+             "Снять «Только чтение»", self.on_remove_readonly),
+            ("Видеоурок", "Показывает, как назначить клавиши и применить привязки.",
+             "Открыть видеоурок", self.show_tutorial),
+            ("Сброс программы", "Удаляет локальные привязки, путь к игре и настройки первого запуска.",
+             "Очистить config.cfg", self.on_clear_config),
         )
-        ro_hint.setStyleSheet("color: gray;")
-        ro_hint.setWordWrap(True)
-        ro_layout.addWidget(ro_hint)
+        for title, hint, caption, callback in settings:
+            card = QFrame()
+            card.setObjectName("settingsCard")
+            card_layout = QHBoxLayout(card)
+            card_layout.setContentsMargins(12, 9, 12, 9)
+            details = QVBoxLayout()
+            details.setSpacing(3)
+            details.addWidget(text_label(title, "settingsTitle"))
+            explanation = text_label(hint, "muted")
+            explanation.setWordWrap(True)
+            details.addWidget(explanation)
+            card_layout.addLayout(details, 1)
+            button = make_button(caption)
+            button.setFixedWidth(204)
+            button.clicked.connect(callback)
+            card_layout.addWidget(button)
+            layout.addWidget(card)
+            if title == "Стандартное управление":
+                folder_card = QFrame()
+                folder_card.setObjectName("settingsCard")
+                folder_layout = QHBoxLayout(folder_card)
+                folder_layout.setContentsMargins(12, 9, 12, 9)
+                folder_details = QVBoxLayout()
+                folder_details.setSpacing(3)
+                folder_details.addWidget(text_label("Папка с Input.ini", "settingsTitle"))
+                folder_hint = text_label(
+                    "Откройте папку с настройками игры, чтобы найти или проверить Input.ini.",
+                    "muted",
+                )
+                folder_hint.setWordWrap(True)
+                folder_details.addWidget(folder_hint)
+                folder_layout.addLayout(folder_details, 1)
+                open_folder_button = make_button("Открыть папку Input.ini")
+                open_folder_button.setFixedWidth(204)
+                open_folder_button.clicked.connect(self.on_open_ini_folder)
+                folder_layout.addWidget(open_folder_button)
+                layout.addWidget(folder_card)
 
-        self.btn_unread = QPushButton("Снять «Только чтение» с Input.ini")
-        self.btn_unread.clicked.connect(self.on_remove_readonly)
-        ro_layout.addWidget(self.btn_unread)
-
-        root.addWidget(ro_box)
-
-        # ---------- Сброс программы ----------
-        reset_box = QGroupBox("Сброс программы")
-        reset_layout = QVBoxLayout(reset_box)
-        reset_layout.setContentsMargins(12, 8, 12, 12)
-
-        reset_hint = QLabel(
-            "Полная очистка config.cfg: стираются согласие с правилами,\n"
-            "путь к папке игры, все бинды и отметка о просмотре туториала.\n"
-            "После очистки программа перезапустится и снова покажет\n"
-            "предупреждение и обучающий ролик."
-        )
-        reset_hint.setStyleSheet("color: gray;")
-        reset_hint.setWordWrap(True)
-        reset_layout.addWidget(reset_hint)
-
-        btn_clear = QPushButton("Очистить config.cfg")
-        btn_clear.clicked.connect(self.on_clear_config)
-        reset_layout.addWidget(btn_clear)
-
-        root.addWidget(reset_box)
-
-        root.addStretch()
-
-        # ---------- Лог программы ----------
-        log_box = QGroupBox("Лог программы")
-        log_layout = QVBoxLayout(log_box)
-        log_layout.setContentsMargins(12, 8, 12, 12)
-
+        layout.addWidget(text_label("Журнал", "settingsTitle"))
         self.log_text = QPlainTextEdit()
         self.log_text.setReadOnly(True)
         self.log_text.setMaximumHeight(140)
-        self.log_text.setPlaceholderText("Здесь появятся события программы")
-        log_layout.addWidget(self.log_text)
+        self.log_text.setMaximumBlockCount(300)
+        layout.addWidget(self.log_text)
 
-        root.addWidget(log_box)
+        layout.addSpacing(8)
+        layout.addWidget(text_label("О программе", "settingsTitle"))
+        about_card = QFrame()
+        about_card.setObjectName("settingsCard")
+        about_layout = QHBoxLayout(about_card)
+        about_layout.setContentsMargins(18, 16, 18, 16)
+        about_layout.setSpacing(16)
 
-        return tab
+        avatar = QLabel("DS")
+        avatar.setObjectName("aboutAvatar")
+        avatar.setAlignment(Qt.AlignCenter)
+        avatar.setFixedSize(76, 76)
+        avatar.setStyleSheet("background: transparent; border: none; border-radius: 38px;")
+        self.about_avatar = avatar
+        avatar_request = QNetworkRequest(
+            QUrl("https://avatars.githubusercontent.com/u/356906453?v=4")
+        )
+        avatar_reply = self.network_manager.get(avatar_request)
+        avatar_reply.finished.connect(
+            lambda reply=avatar_reply: self.set_about_avatar(reply)
+        )
+        about_layout.addWidget(avatar, 0, Qt.AlignTop)
 
-    # ---------- Лог ----------
+        about_details = QVBoxLayout()
+        about_details.setSpacing(5)
+        about_details.addWidget(text_label(APP_NAME, "settingsTitle"))
+        about_details.addWidget(text_label(f"Версия {APP_VERSION}", "brandCaption"))
+        description = text_label(
+            "Настройка клавиатуры и мыши для Dead by Daylight. "
+            "Изменяйте привязки и применяйте их к файлу Input.ini.",
+            "muted",
+        )
+        description.setWordWrap(True)
+        about_details.addWidget(description)
+        links = QLabel(
+            '<a href="https://github.com/DrollSi/DbD-Control-Config">Страница проекта на GitHub</a>'
+            ' &nbsp;·&nbsp; '
+            '<a href="https://github.com/DrollSi">Профиль автора</a>'
+        )
+        links.setOpenExternalLinks(True)
+        about_details.addWidget(links)
+        about_layout.addLayout(about_details, 1)
+        layout.addWidget(about_card)
+        layout.addStretch()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setWidget(page)
+        return scroll
+
+    def set_about_avatar(self, reply):
+        """Загружает аватар GitHub в память и показывает его круглым."""
+        try:
+            if reply.error() != QNetworkReply.NetworkError.NoError:
+                return
+            source_avatar = QPixmap()
+            if not source_avatar.loadFromData(bytes(reply.readAll())):
+                return
+            diameter = self.about_avatar.width()
+            zoom = 1.18
+            scaled_avatar = source_avatar.scaled(
+                round(diameter * zoom), round(diameter * zoom),
+                Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation,
+            )
+            circular_avatar = QPixmap(diameter, diameter)
+            circular_avatar.fill(Qt.transparent)
+            painter = QPainter(circular_avatar)
+            painter.setRenderHint(QPainter.Antialiasing)
+            clip = QPainterPath()
+            clip.addEllipse(0, 0, diameter, diameter)
+            painter.setClipPath(clip)
+            x = (scaled_avatar.width() - diameter) // 2
+            y = (scaled_avatar.height() - diameter) // 2
+            painter.drawPixmap(0, 0, scaled_avatar, x, y, diameter, diameter)
+            painter.end()
+            self.about_avatar.setText("")
+            self.about_avatar.setPixmap(circular_avatar)
+        finally:
+            reply.deleteLater()
+
+    def show_tutorial(self):
+        TutorialDialog(self).exec()
+
+    def show_developer_menu(self):
+        DeveloperDialog(self).exec()
+
+    def record_error(self, stage, error):
+        self.last_error = f"Этап: {stage}\nТип: {type(error).__name__}\nТекст: {error}"
+        self.log(f"Ошибка на этапе «{stage}»: {type(error).__name__}: {error}")
+
     def log(self, message):
-        """Пишет событие в панель лога (только внутри программы)."""
         self.log_text.appendPlainText(f"[{time.strftime('%H:%M:%S')}] {message}")
 
     def on_browse(self):
-        """Выбор папки WindowsClient. Диалог открывается в папке AppData."""
-        user_home = os.path.expanduser("~")  # например: C:\Users\DrollSi
-        start_dir = os.path.join(user_home, "AppData")
+        start_dir = default_game_folder()
+        if os.path.isdir(self.game_folder):
+            start_dir = self.game_folder
+        while not os.path.isdir(start_dir):
+            parent = os.path.dirname(start_dir)
+            if parent == start_dir:
+                start_dir = os.path.expanduser("~")
+                break
+            start_dir = parent
+        folder = QFileDialog.getExistingDirectory(self, "Выберите папку WindowsClient", start_dir)
+        if not folder:
+            return
+        folder = os.path.normpath(folder)
+        reason = game_folder_problem(folder)
+        if reason:
+            QMessageBox.warning(self, APP_NAME, f"{reason}.\n\nОбычный путь:\n{default_game_folder()}")
+            return
+        try:
+            save_general_settings(True, folder)
+        except OSError as error:
+            self.record_error("Сохранение пути к игре в config.cfg", error)
+            QMessageBox.warning(self, APP_NAME, f"Не удалось запомнить путь в config.cfg:\n{error}")
+        self.game_folder = folder
+        self.log(f"Выбран путь: {folder}")
+        self.refresh_game_folder()
 
-        folder = QFileDialog.getExistingDirectory(
-            self,
-            "Выберите папку WindowsClient",
-            start_dir
+    def ini_path(self):
+        return os.path.join(self.game_folder, "Input.ini")
+
+    def on_open_ini_folder(self):
+        reason = game_folder_problem(self.game_folder)
+        if reason:
+            QMessageBox.information(
+                self, APP_NAME,
+                f"Сначала выберите папку игры внизу окна.\n\n{reason}.",
+            )
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(self.game_folder)):
+            QMessageBox.warning(
+                self, APP_NAME,
+                f"Не удалось открыть папку с Input.ini:\n{self.game_folder}",
+            )
+
+    def refresh_game_folder(self):
+        path = self.ini_path() if self.game_folder else ""
+        self.path_view.setText(path)
+        self.path_view.setCursorPosition(0)
+        self.path_view.setToolTip(path)
+        self.refresh_apply_status()
+
+    def refresh_apply_status(self):
+        reason = game_folder_problem(self.game_folder)
+        if reason:
+            state, message = "blocked", reason
+        else:
+            path = self.ini_path()
+            try:
+                with open(path, encoding="utf-8-sig") as file:
+                    # Ограничиваем чтение ожидаемым размером с одним лишним символом.
+                    expected = self.ini_content()
+                    matches = file.read(len(expected) + 1) == expected
+                readonly = not os.stat(path).st_mode & stat.S_IWRITE
+            except FileNotFoundError:
+                state, message = "ready", "Input.ini будет создан при применении"
+            except UnicodeError:
+                state, message = "ready", "Привязки отличаются от содержимого Input.ini"
+            except OSError as error:
+                self.record_error("Чтение Input.ini для проверки", error)
+                state, message = "ready", "Не удалось прочитать Input.ini"
+            else:
+                if matches and readonly:
+                    state, message = "applied", "Привязки применены"
+                elif matches:
+                    state, message = "ready", "Привязки совпадают · файл доступен для записи"
+                else:
+                    state, message = "ready", "Есть привязки, которые можно применить"
+        self.status.setText(message)
+        update_style(self.status, "state", state)
+        self.btn_apply.setEnabled(not reason and not self.applying)
+        self.btn_apply.setToolTip(reason or "Записать привязки всех режимов в Input.ini (Ctrl+S)")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_apply_status()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self.status_timer.start()
+
+    def on_remove_readonly(self):
+        reason = game_folder_problem(self.game_folder)
+        if reason:
+            QMessageBox.warning(self, APP_NAME, reason)
+            return
+        path = self.ini_path()
+        try:
+            mode = os.stat(path).st_mode
+            if mode & stat.S_IWRITE:
+                QMessageBox.information(self, APP_NAME, "Input.ini уже доступен для записи.")
+                return
+            os.chmod(path, mode | stat.S_IWRITE)
+        except FileNotFoundError:
+            QMessageBox.information(self, APP_NAME, "Input.ini ещё не создан.")
+            return
+        except OSError as error:
+            self.record_error("Снятие атрибута «Только чтение» у Input.ini", error)
+            QMessageBox.critical(self, APP_NAME, f"Не удалось изменить атрибут Input.ini:\n{error}")
+            return
+        self.log(f"Снят атрибут «Только чтение»: {path}")
+        self.refresh_apply_status()
+        QMessageBox.information(self, APP_NAME, "Теперь игра сможет обновить Input.ini.")
+
+    def restore_standard_controls(self):
+        """Восстанавливает стандартные назначения и записывает их в Input.ini."""
+        capture = QWidget.keyboardGrabber()
+        if self.applying or isinstance(capture, KeyCaptureButton) and capture.capturing:
+            return
+        reason = game_folder_problem(self.game_folder)
+        if reason:
+            QMessageBox.warning(
+                self, APP_NAME,
+                f"Чтобы восстановить стандартное управление и записать Input.ini, "
+                f"сначала выберите папку игры.\n\n{reason}.",
+            )
+            return
+
+        path = self.ini_path()
+        answer = QMessageBox.question(
+            self, "Стандартное управление",
+            "Вернуть стандартные клавиши игры? Текущие назначения будут заменены, "
+            "а Input.ini будет записан и установлен атрибут «Только чтение».\n\n"
+            f"{path}",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
-        if folder:
-            # Проверяем, что последняя папка в пути - именно WindowsClient
-            if os.path.basename(folder.rstrip("\\/")).lower() != "windowsclient":
-                QMessageBox.warning(
-                    self,
-                    APP_NAME,
-                    f"Выбрана папка: «{os.path.basename(folder)}»\n\n"
-                    "Путь должен заканчиваться папкой WindowsClient.\n"
-                    "Обычно он выглядит так:\n"
-                    "C:/Users/ВашеИмя/AppData/Local/DeadByDaylight/Saved/Config/WindowsClient"
+        if answer != QMessageBox.Yes:
+            return
+
+        old_rows = {mode: tab.rows_data() for mode, tab in self.mode_tabs.items()}
+        old_forces = {
+            (btype, mapping, key): force
+            for btype, mapping, key, force in self.locked_tab.rows_data()
+            if btype == "axis"
+        }
+        self.applying = True
+        try:
+            try:
+                for mode, rows in STANDARD_BINDINGS.items():
+                    self.mode_tabs[mode].set_rows(rows)
+                for row, (btype, mapping, _, key, _) in enumerate(LOCKED_BINDS):
+                    if btype == "axis":
+                        self.locked_tab.cell(row, 2).slider.setValue(force_steps(DEFAULT_FORCE))
+
+                write_game_ini(path, self.ini_content())
+            except (OSError, ValueError) as error:
+                self.record_error("Восстановление стандартных привязок", error)
+                for mode, rows in old_rows.items():
+                    self.mode_tabs[mode].set_rows(rows)
+                self.locked_tab.set_forces(old_forces)
+                self.log(f"Восстановление стандартных привязок не удалось: {error}")
+                QMessageBox.critical(
+                    self, APP_NAME,
+                    f"Не удалось записать стандартные привязки в Input.ini. "
+                    f"Назначения в программе восстановлены к прежним.\n\n{error}",
                 )
-                self.log(f"Отклонён путь (не WindowsClient): {folder}")
                 return
 
-            self.ed_path.setText(folder)
-            # Путь сразу запоминаем в конфиг, чтобы не выбирать каждый раз
-            save_general_settings(True, folder)
-            self.log(f"Выбран путь: {folder}")
-            self.refresh_save_hints()
+            try:
+                os.chmod(path, stat.S_IREAD)
+            except OSError as error:
+                self.log(f"Стандартные привязки записаны. Не удалось включить «Только чтение»: {error}")
+                QMessageBox.warning(
+                    self, APP_NAME,
+                    f"Стандартные привязки записаны, но не удалось включить «Только чтение»:\n{error}",
+                )
+            else:
+                self.log(f"Стандартные привязки восстановлены: {path}")
 
-    # ---------- Возврат к стандартным биндам ----------
-    def on_remove_readonly(self):
-        """Снимает атрибут «Только чтение» с Input.ini, чтобы игра при
-        следующем запуске перезаписала файл стандартными биндами."""
-        path = self.ed_path.text().strip()
-        if path == "":
-            QMessageBox.warning(
-                self,
-                APP_NAME,
-                "Сначала выберите папку WindowsClient на этой вкладке."
-            )
-            self.log("Снятие «Только чтение» отменено: путь не выбран")
-            return
+            try:
+                self.save_config()
+            except OSError as error:
+                self.log(f"Не удалось сохранить стандартные привязки в настройках программы: {error}")
+                QMessageBox.warning(
+                    self, APP_NAME,
+                    f"Input.ini записан, но не удалось сохранить назначения в программе:\n{error}",
+                )
+        finally:
+            self.applying = False
+            self.refresh_apply_status()
 
-        ini_path = os.path.join(path, "Input.ini")
-        if not os.path.exists(ini_path):
-            QMessageBox.information(
-                self,
-                APP_NAME,
-                "Файл Input.ini не найден в выбранной папке.\n"
-                "Игра создаст его со стандартными биндами при первом запуске."
-            )
-            self.log("Снятие «Только чтение»: файл Input.ini не найден")
-            return
-
-        if os.access(ini_path, os.W_OK):
-            QMessageBox.information(
-                self,
-                APP_NAME,
-                "Галочка «Только чтение» уже снята.\n"
-                "При следующем заходе в игру бинды вернутся к стандартным."
-            )
-            self.log("Снятие «Только чтение»: галочка уже снята")
-            return
-
-        try:
-            os.chmod(ini_path, stat.S_IWRITE)
-        except OSError as e:
-            QMessageBox.critical(self, APP_NAME, f"Не удалось изменить файл:\n{e}")
-            self.log(f"Ошибка снятия «Только чтение»: {e}")
-            return
-
-        self.log(f"Снят атрибут «Только чтение»: {ini_path}")
-        QMessageBox.information(
-            self,
-            APP_NAME,
-            "Атрибут «Только чтение» снят.\n"
-            "При следующем заходе в игру бинды слетят до стандартных."
-        )
-
-    # ---------- Сброс программы ----------
     def on_clear_config(self):
-        """Полная очистка config.cfg с последующим перезапуском программы."""
         answer = QMessageBox.question(
-            self,
-            APP_NAME,
-            "Точно очистить config.cfg?\n\n"
-            "Сотрутся: согласие с правилами, путь к папке игры,\n"
-            "все бинды и отметка о просмотре туториала.",
-            QMessageBox.Yes | QMessageBox.No,
+            self, APP_NAME,
+            "Удалить локальные привязки и настройки? Программа перезапустится.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if answer != QMessageBox.Yes:
-            self.log("Очистка config.cfg отменена")
             return
-
-        config = make_config_parser()
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            config.write(f)
-
-        self.log("config.cfg очищен - перезапуск программы")
-        # Закрываем процесс и запускаем программу заново (работает и для .exe)
-        os.execl(sys.executable, *sys.argv)
-
-    # ---------- Подсказки у кнопок Сохранить ----------
-    def save_block_reason(self):
-        """Возвращает причину блокировки сохранения или пустую строку."""
-        path = self.ed_path.text().strip()
-        if path == "":
-            return "Путь не выбран (вкладка \"Настройки\")"
-        if os.path.basename(path.rstrip("\\/")).lower() != "windowsclient":
-            return "Папка не похожа на WindowsClient"
-        return ""
-
-    def refresh_save_hints(self):
-        """Обновляет красные надписи у всех кнопок Сохранить."""
-        reason = self.save_block_reason()
-        for tab in self.mode_tabs.values():
-            tab.set_save_hint(reason)
-
-    # ---------- Сохранение биндов в Input.ini ----------
-    def save_to_input_ini(self):
-        """Пишет бинды в Input.ini выбранной папки WindowsClient."""
-        # Проверка пути в момент нажатия
-        if self.ed_path.text().strip() == "":
-            QMessageBox.warning(
-                self,
-                APP_NAME,
-                "Сначала выберите папку WindowsClient на вкладке «Настройки»."
-            )
-            self.log("Сохранение отменено: путь не выбран")
-            return
-
-        # Проверка, что путь похож на WindowsClient
-        path = self.ed_path.text().strip()
-        if os.path.basename(path.rstrip("\\/")).lower() != "windowsclient":
-            QMessageBox.warning(
-                self,
-                APP_NAME,
-                "Папка не похожа на WindowsClient.\n"
-                "Выберите правильную папку на вкладке «Настройки»."
-            )
-            self.log("Сохранение отменено: папка не похожа на WindowsClient")
-            return
-
-        ini_path = os.path.join(self.ed_path.text().strip(), "Input.ini")
-
-        # Подтверждение перед изменением файла игры
-        answer = QMessageBox.question(
-            self,
-            "Подтверждение",
-            f"Изменить файл?\n{ini_path}",
-            QMessageBox.Yes | QMessageBox.No,
-        )
-        if answer != QMessageBox.Yes:
-            self.log("Сохранение отменено пользователем")
-            return
-
         try:
-            # Если файл только для чтения - снимаем атрибут, чтобы можно было писать
-            if os.path.exists(ini_path):
-                os.chmod(ini_path, stat.S_IWRITE)
+            with open(CONFIG_FILE, "w", encoding="utf-8"):
+                pass
+            args = [sys.executable]
+            args.extend(sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv)
+            os.execl(sys.executable, *args)
+        except OSError as error:
+            QMessageBox.critical(self, APP_NAME, f"Не удалось завершить сброс:\n{error}")
 
-            # Шапка + неизменяемые привязки + сгенерированные бинды режимов
-            content = INI_HEADER
-            content += f"; ===== {LOCKED_MODE} =====\n"
-            content += "\n".join(self.build_locked_lines())
-            content += "\n\n"
-            content += "\n".join(self.build_ini_lines())
-
-            with open(ini_path, "w", encoding="utf-8") as f:
-                f.write(content)
-
-            # Снова ставим параметр «только для чтения»
-            os.chmod(ini_path, stat.S_IREAD)
-
-        except PermissionError:
-            QMessageBox.critical(
-                self,
-                APP_NAME,
-                "Нет прав на запись в файл.\n"
-                "Закройте игру и попробуйте ещё раз."
-            )
-            self.log("Ошибка сохранения: нет прав на запись")
-            return
-        except OSError as e:
-            QMessageBox.critical(self, APP_NAME, f"Не удалось изменить файл:\n{e}")
-            self.log(f"Ошибка сохранения: {e}")
-            return
-
-        self.log(f"Бинды сохранены: {ini_path}")
-        QMessageBox.information(
-            self,
-            APP_NAME,
-            "Клавиши сохранены. Можете запускать Dead by Daylight."
+    def ini_content(self):
+        return (
+            INI_HEADER + f"; ===== {LOCKED_MODE} =====\n"
+            + "\n".join(self.build_locked_lines()) + "\n\n"
+            + "\n".join(self.build_ini_lines())
         )
 
-    # ---------- Сборка строк Input.ini ----------
+    def save_to_input_ini(self):
+        capture = QWidget.keyboardGrabber()
+        if self.applying or isinstance(capture, KeyCaptureButton) and capture.capturing:
+            return
+        self.refresh_apply_status()
+        if not self.btn_apply.isEnabled():
+            return
+        path = self.ini_path()
+        self.applying = True
+        self.btn_apply.setEnabled(False)
+        try:
+            answer = QMessageBox.question(
+                self, "Применить привязки",
+                f"Записать привязки всех режимов в файл?\n\n{path}",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+            try:
+                write_game_ini(path, self.ini_content())
+            except OSError as error:
+                self.record_error("Запись Input.ini", error)
+                self.log(f"Запись Input.ini не удалась: {error}")
+                QMessageBox.critical(self, APP_NAME, f"Не удалось записать Input.ini:\n{error}")
+                return
+            try:
+                os.chmod(path, stat.S_IREAD)
+            except OSError as error:
+                self.record_error("Установка атрибута «Только чтение» у Input.ini", error)
+                self.log(f"Input.ini записан. Ошибка установки «Только чтение»: {error}")
+                QMessageBox.warning(self, APP_NAME, f"Input.ini записан. Не удалось включить «Только чтение»:\n{error}")
+            else:
+                self.log(f"Привязки применены: {path}")
+        finally:
+            self.applying = False
+            self.refresh_apply_status()
+
     def build_locked_lines(self):
         """Строки неизменяемых привязок. Пишутся всегда."""
         lines = []
@@ -1459,7 +2185,7 @@ class MainWindow(QMainWindow):
         # Общие настройки: согласие и путь
         config[GENERAL_SECTION] = {
             "agreed": "true",
-            "game_path": self.ed_path.text().strip(),
+            "game_path": self.game_folder,
             "tutorial_seen": "true" if load_tutorial_seen() else "false",
         }
 
@@ -1490,18 +2216,18 @@ class MainWindow(QMainWindow):
         if GENERAL_SECTION in config:
             game_path = config.get(GENERAL_SECTION, "game_path", fallback="")
             if game_path:
-                self.ed_path.setText(game_path)
+                self.game_folder = game_path
                 self.log(f"Загружен сохранённый путь: {game_path}")
 
         # Неизменяемые привязки: восстанавливаем силы строк axis
         if LOCKED_MODE in config:
-            forces = []
-            for name in config[LOCKED_MODE]:
+            forces = {}
+            for entry in config[LOCKED_MODE].values():
                 try:
-                    btype, mapping, key_ue, force = config[LOCKED_MODE][name].split("|", 3)
+                    btype, mapping, key_ue, force = entry.split("|", 3)
                 except ValueError:
                     continue
-                forces.append(force)
+                forces[btype, mapping, key_ue] = force
             self.locked_tab.set_forces(forces)
 
         # Обычные режимы
@@ -1523,37 +2249,40 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
-if __name__ == "__main__":
+def configure_app(app):
+    app.setApplicationName(APP_NAME)
+    app.setStyle("Fusion")
+    palette = app.palette()
+    for role, color in (
+        (QPalette.Window, "#131519"), (QPalette.Base, "#191b20"),
+        (QPalette.WindowText, "#ece9e7"), (QPalette.Text, "#ece9e7"),
+        (QPalette.Button, "#22242b"), (QPalette.ButtonText, "#ece9e7"),
+        (QPalette.Highlight, "#852e41"), (QPalette.HighlightedText, "#fff5f6"),
+        (QPalette.Link, "#f1aeb9"), (QPalette.ToolTipBase, "#25262d"),
+        (QPalette.ToolTipText, "#ece9e7"),
+    ):
+        palette.setColor(role, QColor(color))
+    app.setPalette(palette)
+    app.setStyleSheet(STYLE)
+    asset_folder = getattr(sys, "_MEIPASS", app_dir())
+    app.setWindowIcon(QIcon(os.path.join(asset_folder, "ico.ico")))
+
+
+def main():
     app = QApplication(sys.argv)
+    configure_app(app)
+    agreed, game_path = load_general_settings()
+    if not agreed:
+        if WarningDialog().exec() != QDialog.Accepted:
+            return 0
+        save_general_settings(True, game_path)
+    if not load_tutorial_seen():
+        TutorialDialog().exec()
+        save_tutorial_seen()
+    window = MainWindow()
+    window.show()
+    return app.exec()
 
-    agreed, _game_path = load_general_settings()
 
-    if agreed:
-        # Согласие уже было - предупреждение не показываем
-        if load_tutorial_seen():
-            # Туториал уже видели - сразу основное окно
-            win = MainWindow()
-            win.show()
-            sys.exit(app.exec())
-        else:
-            tut = TutorialDialog()
-            tut.exec()
-            save_tutorial_seen()
-            win = MainWindow()
-            win.show()
-            sys.exit(app.exec())
-    else:
-        dialog = WarningDialog()
-        if dialog.exec() == QDialog.Accepted:
-            save_general_settings(True, _game_path)
-            # После согласия показываем туториал (если ещё не показывали)
-            if not load_tutorial_seen():
-                tut = TutorialDialog()
-                tut.exec()
-                save_tutorial_seen()
-            win = MainWindow()
-            win.show()
-            sys.exit(app.exec())
-        else:
-            print("Пользователь закрыл окно без согласия")
-            sys.exit(0)
+if __name__ == "__main__":
+    sys.exit(main())
